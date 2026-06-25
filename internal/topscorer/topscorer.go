@@ -77,6 +77,17 @@ type LeagueTable struct {
 	UpdatedAt string         `json:"updatedAt,omitempty"`
 }
 
+// OpenfootballScorer is an aggregated Golden Boot tally derived from the
+// openfootball goal feed (the key-free results source). It carries just enough
+// to upsert into golden_boot_players: the player, their team label, goal count,
+// and computed rank.
+type OpenfootballScorer struct {
+	Name     string
+	TeamName string
+	Goals    int
+	Rank     int
+}
+
 // Provide hardcoded default photos for curated players so the shortlist
 // doesn't look empty before the tournament kicks off and syncs data.
 var curated = []struct {
@@ -298,6 +309,62 @@ func Sync(ctx context.Context, app core.App, client apiClient) error {
 		log.Printf("[topscorer] sync: %d top-scorer teams were not mapped: %s", len(unmatched), strings.Join(uniqueStrings(unmatched), ", "))
 	}
 	log.Printf("[topscorer] sync done: %d updated, %d unmatched", updated, len(unmatched))
+	return nil
+}
+
+// ApplyOpenfootballScorers upserts Golden Boot tallies derived from the
+// openfootball goal feed into golden_boot_players. Each scorer is matched to a
+// team and to an existing player record (so the curated shortlist keeps its
+// photos and provider keys), and created otherwise. Goals and rank are written;
+// rank <= 10 marks a player eligible, mirroring the API-Football Sync path.
+// Unmapped teams are logged and skipped so one stray country name never fails
+// the whole results sync.
+func ApplyOpenfootballScorers(app core.App, scorers []OpenfootballScorer) error {
+	if len(scorers) == 0 {
+		return nil
+	}
+	collection, err := app.FindCollectionByNameOrId(collectionName)
+	if err != nil {
+		return err
+	}
+	teamByName, err := teamsByCanon(app)
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().UTC()
+	unmatched := []string{}
+	applied := 0
+	for _, scorer := range scorers {
+		teamRecord := teamByName[canonTeam(scorer.TeamName)]
+		if teamRecord == nil {
+			unmatched = append(unmatched, scorer.TeamName)
+			continue
+		}
+		existing, _ := findByPlayerTeam(app, scorer.Name, teamRecord.Id)
+		var record *core.Record
+		if existing != nil {
+			record = existing
+		} else {
+			record = core.NewRecord(collection)
+			record.Set("providerKey", manualProviderKey(scorer.Name, scorer.TeamName))
+			record.Set("name", scorer.Name)
+		}
+		record.Set("team", teamRecord.Id)
+		record.Set("goals", scorer.Goals)
+		record.Set("rank", scorer.Rank)
+		record.Set("eligible", record.GetBool("eligible") || scorer.Rank <= 10)
+		record.Set("syncedAt", now)
+		if err := app.Save(record); err != nil {
+			return fmt.Errorf("save openfootball scorer %s: %w", scorer.Name, err)
+		}
+		applied++
+	}
+
+	if len(unmatched) > 0 {
+		log.Printf("[topscorer] openfootball: %d scorer teams not mapped: %s", len(unmatched), strings.Join(uniqueStrings(unmatched), ", "))
+	}
+	log.Printf("[topscorer] openfootball: %d scorers applied", applied)
 	return nil
 }
 
