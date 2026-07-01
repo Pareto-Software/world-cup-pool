@@ -133,7 +133,10 @@ func scoreValues(cfg Config, m MatchResult, p TipPrediction) tipComponents {
 		if wentET {
 			aH, aA = m.EtH, m.EtA
 			if p.FtH == p.FtA { // user foresaw a draw -> use their ET guess
-				pH, pA = p.EtH, p.EtA
+				if p.EtH != 0 || p.EtA != 0 {
+					pH, pA = p.EtH, p.EtA
+				}
+				// else: ET unset (0-0 stored), keep pH/pA = FtH/FtA
 			}
 		}
 	}
